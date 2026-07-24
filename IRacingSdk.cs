@@ -119,9 +119,11 @@ namespace IRSDKSharper
 
 		private int keepThreadsAlive = 0;
 
-		private bool connectionLoopRunning = false;
-		private bool telemetryDataLoopRunning = false;
-		private bool sessionInfoLoopRunning = false;
+		private volatile bool stopping = false;
+
+		private Thread connectionLoopThread = null;
+		private Thread sessionInfoLoopThread = null;
+		private Thread telemetryDataLoopThread = null;
 
 		private AutoResetEvent sessionInfoAutoResetEvent = null;
 
@@ -185,9 +187,15 @@ namespace IRSDKSharper
 
 		/// <summary>
 		/// Starts the background threads that monitor the simulator connection and process telemetry.
+		/// <para>If a previous <see cref="Stop"/> is still cleaning up, this call blocks until that cleanup has finished.</para>
 		/// </summary>
 		public void Start()
 		{
+			while ( stopping )
+			{
+				Thread.Sleep( 1 );
+			}
+
 			if ( Interlocked.Exchange( ref keepThreadsAlive, 1 ) == 1 )
 			{
 				Log( "IRSDKSharper has already been started or is starting." );
@@ -196,14 +204,13 @@ namespace IRSDKSharper
 			{
 				Log( "IRSDKSharper is starting." );
 
-				var thread = new Thread( ConnectionLoop );
-
-				thread.Start();
-
-				while ( !connectionLoopRunning )
+				connectionLoopThread = new Thread( ConnectionLoop )
 				{
-					Thread.Sleep( 0 );
-				}
+					IsBackground = true,
+					Name = "IRSDKSharper connection loop"
+				};
+
+				connectionLoopThread.Start();
 
 				IsStarted = true;
 
@@ -213,6 +220,7 @@ namespace IRSDKSharper
 
 		/// <summary>
 		/// Stops the background threads and clears the current connection state.
+		/// <para>The cleanup happens asynchronously - <see cref="OnStopped"/> is raised when it has finished.</para>
 		/// </summary>
 		public void Stop()
 		{
@@ -224,57 +232,55 @@ namespace IRSDKSharper
 			{
 				Log( "IRSDKSharper is stopping." );
 
+				stopping = true;
+
 				Task.Run( () =>
 				{
-					if ( sessionInfoLoopRunning )
+					try
 					{
-						Log( "Waiting for session info loop to stop." );
+						// the connection loop exits on its own, and it is the thread that spawns the other two loops,
+						// so joining it first guarantees no new threads appear after this point
+
+						connectionLoopThread?.Join();
 
 						sessionInfoAutoResetEvent?.Set();
 
-						while ( sessionInfoLoopRunning )
-						{
-							Thread.Sleep( 0 );
-						}
-					}
+						sessionInfoLoopThread?.Join();
+						telemetryDataLoopThread?.Join();
 
-					if ( telemetryDataLoopRunning )
+						connectionLoopThread = null;
+						sessionInfoLoopThread = null;
+						telemetryDataLoopThread = null;
+
+						Data.Reset();
+
+						DataSource.Close();
+
+						IsStarted = false;
+						IsConnected = false;
+
+						sessionInfoAutoResetEvent?.Dispose();
+						sessionInfoAutoResetEvent = null;
+
+						lastTelemetryDataUpdate = -1;
+
+						lastSessionInfoUpdate = 0;
+						sessionInfoUpdateReady = 0;
+
+						EventSystem?.Reset();
+
+						Log( "IRSDKSharper has been stopped." );
+					}
+					catch ( Exception exception )
 					{
-						Log( "Waiting for telemetry data loop to stop." );
+						Log( "Exception caught while stopping IRSDKSharper." );
 
-						while ( telemetryDataLoopRunning )
-						{
-							Thread.Sleep( 0 );
-						}
+						OnException?.Invoke( exception );
 					}
-
-					Data.Reset();
-
-					if ( connectionLoopRunning )
+					finally
 					{
-						Log( "Waiting for connection loop to stop." );
-
-						while ( connectionLoopRunning )
-						{
-							Thread.Sleep( 0 );
-						}
+						stopping = false;
 					}
-
-					DataSource.Close();
-
-					IsStarted = false;
-					IsConnected = false;
-
-					sessionInfoAutoResetEvent = null;
-
-					lastTelemetryDataUpdate = -1;
-
-					lastSessionInfoUpdate = 0;
-					sessionInfoUpdateReady = 0;
-
-					EventSystem?.Reset();
-
-					Log( "IRSDKSharper has been stopped." );
 
 					OnStopped?.Invoke();
 				} );
@@ -495,15 +501,15 @@ namespace IRSDKSharper
 
 		#region background tasks
 
+		private bool KeepThreadsAlive => Volatile.Read( ref keepThreadsAlive ) == 1;
+
 		private void ConnectionLoop()
 		{
 			Log( "Connection loop has been started." );
 
 			try
 			{
-				connectionLoopRunning = true;
-
-				while ( keepThreadsAlive == 1 )
+				while ( KeepThreadsAlive )
 				{
 					if ( DataSource.TryOpen() )
 					{
@@ -513,37 +519,31 @@ namespace IRSDKSharper
 
 						sessionInfoAutoResetEvent = new AutoResetEvent( false );
 
-						var thread = new Thread( SessionInfoLoop );
-
-						thread.Start();
-
-						while ( !sessionInfoLoopRunning )
+						sessionInfoLoopThread = new Thread( SessionInfoLoop )
 						{
-							Thread.Sleep( 0 );
-						}
+							IsBackground = true,
+							Name = "IRSDKSharper session info loop"
+						};
 
-						thread = new Thread( TelemetryDataLoop );
+						sessionInfoLoopThread.Start();
 
-						thread.Start();
-
-						while ( !telemetryDataLoopRunning )
+						telemetryDataLoopThread = new Thread( TelemetryDataLoop )
 						{
-							Thread.Sleep( 0 );
-						}
+							IsBackground = true,
+							Name = "IRSDKSharper telemetry data loop"
+						};
+
+						telemetryDataLoopThread.Start();
 
 						break;
 					}
 
 					Thread.Sleep( ConnectionCheckIntervalInMS );
 				}
-
-				connectionLoopRunning = false;
 			}
 			catch ( Exception exception )
 			{
 				Log( "Exception caught inside the connection loop." );
-
-				connectionLoopRunning = false;
 
 				OnException?.Invoke( exception );
 			}
@@ -557,32 +557,26 @@ namespace IRSDKSharper
 
 			try
 			{
-				sessionInfoLoopRunning = true;
-
-				while ( keepThreadsAlive == 1 )
+				while ( KeepThreadsAlive )
 				{
 					// Debug.Log( "Waiting for session info event." );
 
 					sessionInfoAutoResetEvent?.WaitOne();
 
-					if ( ( keepThreadsAlive == 1 ) && IsConnected )
+					if ( KeepThreadsAlive && IsConnected )
 					{
 						// Debug.Log( "Updating session info." );
 
 						if ( Data.UpdateSessionInfo() )
 						{
-							sessionInfoUpdateReady = 1;
+							Interlocked.Exchange( ref sessionInfoUpdateReady, 1 );
 						}
 					}
 				}
-
-				sessionInfoLoopRunning = false;
 			}
 			catch ( Exception exception )
 			{
 				Log( "Exception caught inside the session info loop." );
-
-				sessionInfoLoopRunning = false;
 
 				OnException?.Invoke( exception );
 			}
@@ -596,9 +590,7 @@ namespace IRSDKSharper
 
 			try
 			{
-				telemetryDataLoopRunning = true;
-
-				while ( keepThreadsAlive == 1 )
+				while ( KeepThreadsAlive )
 				{
 					var signalReceived = DataSource.WaitForDataReady( 3000 );
 
@@ -668,14 +660,10 @@ namespace IRSDKSharper
 						}
 					}
 				}
-
-				telemetryDataLoopRunning = false;
 			}
 			catch ( Exception exception )
 			{
 				Log( "Exception caught inside the telemetry data loop." );
-
-				telemetryDataLoopRunning = false;
 
 				OnException?.Invoke( exception );
 			}

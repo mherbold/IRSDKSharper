@@ -49,6 +49,19 @@ namespace IRSDKSharper
 
 		private IRacingSdkDataSource dataSource = null;
 
+		// reusable buffers for the session info update hot path - session info can be refreshed every couple of
+		// seconds during a race, so we avoid re-allocating these large buffers on every update
+		private byte[] sessionInfoBytes = Array.Empty<byte>();
+		private char[] sessionInfoChars = Array.Empty<char>();
+		private char[] fixedSessionInfoChars = Array.Empty<char>();
+
+		private static readonly string[] yamlKeysToFix =
+		{
+			"AbbrevName:", "TeamName:", "UserName:", "Initials:", "DriverSetupName:", "CarDesignStr:"
+		};
+
+		private readonly YamlKeyTracker[] yamlKeyTrackers;
+
 		/// <summary>
 		/// Initializes a new instance of the <see cref="IRacingSdkData"/> class.
 		/// </summary>
@@ -69,6 +82,16 @@ namespace IRSDKSharper
 #endif
 
 			encoding = Encoding.GetEncoding( 1252 );
+
+			yamlKeyTrackers = new YamlKeyTracker[ yamlKeysToFix.Length ];
+
+			for ( var i = 0; i < yamlKeyTrackers.Length; i++ )
+			{
+				yamlKeyTrackers[ i ] = new YamlKeyTracker()
+				{
+					keyToFix = yamlKeysToFix[ i ]
+				};
+			}
 
 			var deserializerBuilder = new DeserializerBuilder();
 
@@ -115,6 +138,9 @@ namespace IRSDKSharper
 			FramesDropped = 0;
 
 			retryUpdateSessionInfoAfterTickCount = int.MaxValue;
+
+			sessionInfoAsList.Reset();
+			telemetryDataAsList.Reset();
 		}
 
 		/// <summary>
@@ -129,7 +155,9 @@ namespace IRSDKSharper
 			TickCount = -1;
 			Offset = 0;
 
-			for ( var i = 0; i < BufferCount; i++ )
+			var bufferCount = BufferCount;
+
+			for ( var i = 0; i < bufferCount; i++ )
 			{
 				var tickCount = dataSource.ReadInt32( 48 + ( i * 16 ) );
 
@@ -151,17 +179,20 @@ namespace IRSDKSharper
 				var descArray = new byte[ IRacingSdkDatum.MaxDescLength ];
 				var unitArray = new byte[ IRacingSdkDatum.MaxUnitLength ];
 
-				for ( var i = 0; i < VarCount; i++ )
+				var varCount = VarCount;
+				var varHeaderOffset = VarHeaderOffset;
+
+				for ( var i = 0; i < varCount; i++ )
 				{
 					var varOffset = i * IRacingSdkDatum.Size;
 
-					var type = dataSource.ReadInt32( VarHeaderOffset + varOffset );
-					var offset = dataSource.ReadInt32( VarHeaderOffset + varOffset + 4 );
-					var count = dataSource.ReadInt32( VarHeaderOffset + varOffset + 8 );
-					var countAsTime = dataSource.ReadBoolean( VarHeaderOffset + varOffset + 12 );
-					var name = ReadString( VarHeaderOffset + varOffset + 16, nameArray );
-					var desc = ReadString( VarHeaderOffset + varOffset + 48, descArray );
-					var unit = ReadString( VarHeaderOffset + varOffset + 112, unitArray );
+					var type = dataSource.ReadInt32( varHeaderOffset + varOffset );
+					var offset = dataSource.ReadInt32( varHeaderOffset + varOffset + 4 );
+					var count = dataSource.ReadInt32( varHeaderOffset + varOffset + 8 );
+					var countAsTime = dataSource.ReadBoolean( varHeaderOffset + varOffset + 12 );
+					var name = ReadString( varHeaderOffset + varOffset + 16, nameArray );
+					var desc = ReadString( varHeaderOffset + varOffset + 48, descArray );
+					var unit = ReadString( varHeaderOffset + varOffset + 112, unitArray );
 
 					#region Fix some iRacing bugs
 
@@ -216,11 +247,14 @@ namespace IRSDKSharper
 
 			if ( sessionInfoLength > 0 )
 			{
-				var bytes = new byte[ sessionInfoLength ];
+				if ( sessionInfoBytes.Length < sessionInfoLength )
+				{
+					sessionInfoBytes = new byte[ RoundUpCapacity( sessionInfoLength ) ];
+				}
 
-				dataSource.ReadArray( SessionInfoOffset, bytes, 0, sessionInfoLength );
+				dataSource.ReadArray( SessionInfoOffset, sessionInfoBytes, 0, sessionInfoLength );
 
-				SessionInfoYaml = FixInvalidYaml( bytes );
+				SessionInfoYaml = FixInvalidYaml( sessionInfoBytes, sessionInfoLength );
 
 				var stringReader = new StringReader( SessionInfoYaml );
 
@@ -665,7 +699,7 @@ namespace IRSDKSharper
 				case IRacingSdkEnum.VarType.Int: return dataSource.ReadInt32( Offset + iRacingSdkDatum.Offset + index * 4 );
 				case IRacingSdkEnum.VarType.BitField: return dataSource.ReadUInt32( Offset + iRacingSdkDatum.Offset + index * 4 );
 				case IRacingSdkEnum.VarType.Float: return dataSource.ReadSingle( Offset + iRacingSdkDatum.Offset + index * 4 );
-				case IRacingSdkEnum.VarType.Double: return dataSource.ReadDouble( Offset + iRacingSdkDatum.Offset + index * 4 );
+				case IRacingSdkEnum.VarType.Double: return dataSource.ReadDouble( Offset + iRacingSdkDatum.Offset + index * 8 );
 				default: throw new Exception( "Unexpected type!" );
 			}
 		}
@@ -690,7 +724,7 @@ namespace IRSDKSharper
 				case IRacingSdkEnum.VarType.Int: return dataSource.ReadInt32( Offset + datum.Offset + index * 4 );
 				case IRacingSdkEnum.VarType.BitField: return dataSource.ReadUInt32( Offset + datum.Offset + index * 4 );
 				case IRacingSdkEnum.VarType.Float: return dataSource.ReadSingle( Offset + datum.Offset + index * 4 );
-				case IRacingSdkEnum.VarType.Double: return dataSource.ReadDouble( Offset + datum.Offset + index * 4 );
+				case IRacingSdkEnum.VarType.Double: return dataSource.ReadDouble( Offset + datum.Offset + index * 8 );
 				default: throw new Exception( "Unexpected type!" );
 			}
 		}
@@ -734,7 +768,14 @@ namespace IRSDKSharper
 
 			dataSource.ReadArray( offset, buffer, 0, buffer.Length );
 
-			return encoding.GetString( buffer ).TrimEnd( '\0' );
+			var length = Array.IndexOf( buffer, (byte) 0 );
+
+			if ( length == -1 )
+			{
+				length = buffer.Length;
+			}
+
+			return encoding.GetString( buffer, 0, length );
 		}
 
 		internal class YamlKeyTracker
@@ -746,35 +787,55 @@ namespace IRSDKSharper
 			public bool addSecondQuote = false;
 		}
 
-		private string FixInvalidYaml( byte[] yaml )
+		private static int RoundUpCapacity( int length )
 		{
-			const int MaxNumDrivers = 64;
-			const int MaxNumAdditionalBytesPerFixedKey = 2;
+			const int BlockSize = 64 * 1024;
 
+			return ( ( length + BlockSize - 1 ) / BlockSize ) * BlockSize;
+		}
+
+		private string FixInvalidYaml( byte[] yaml, int yamlLength )
+		{
 			// iRacing declares the session info encoding as ISO-8859-1 (WeekendInfo.Encoding) - decoding it as UTF-8 would turn extended characters into U+FFFD
-			var yamlText = encoding.GetString( yaml );
-
-			var keysToFix = new string[]
+			if ( sessionInfoChars.Length < yamlLength )
 			{
-				"AbbrevName:", "TeamName:", "UserName:", "Initials:", "DriverSetupName:", "CarDesignStr:"
-			};
+				sessionInfoChars = new char[ RoundUpCapacity( yamlLength ) ];
+			}
 
-			var keyTrackers = new YamlKeyTracker[ keysToFix.Length ];
+			var charCount = encoding.GetChars( yaml, 0, yamlLength, sessionInfoChars, 0 );
 
-			for ( var i = 0; i < keyTrackers.Length; i++ )
+			var keyTrackers = yamlKeyTrackers;
+
+			foreach ( var keyTracker in keyTrackers )
 			{
-				keyTrackers[ i ] = new YamlKeyTracker()
-				{
-					keyToFix = keysToFix[ i ]
-				};
+				keyTracker.counter = 0;
+				keyTracker.ignoreUntilNextLine = false;
+				keyTracker.addFirstQuote = false;
+				keyTracker.addSecondQuote = false;
 			}
 
 			var keyTrackersIgnoringUntilNextLine = 0;
 
-			var stringBuilder = new StringBuilder( yamlText.Length + keysToFix.Length * MaxNumAdditionalBytesPerFixedKey * MaxNumDrivers );
-
-			foreach ( var ch in yamlText )
+			if ( fixedSessionInfoChars.Length < charCount + 1024 )
 			{
+				fixedSessionInfoChars = new char[ RoundUpCapacity( charCount + 1024 ) ];
+			}
+
+			var fixedChars = fixedSessionInfoChars;
+			var fixedLength = 0;
+
+			for ( var charIndex = 0; charIndex < charCount; charIndex++ )
+			{
+				var ch = sessionInfoChars[ charIndex ];
+
+				// each input character can add at most two output characters
+				if ( ( fixedLength + 2 ) > fixedChars.Length )
+				{
+					Array.Resize( ref fixedSessionInfoChars, fixedChars.Length * 2 );
+
+					fixedChars = fixedSessionInfoChars;
+				}
+
 				if ( keyTrackersIgnoringUntilNextLine == keyTrackers.Length )
 				{
 					if ( ch == '\n' )
@@ -821,7 +882,7 @@ namespace IRSDKSharper
 								}
 								else
 								{
-									stringBuilder.Append( '\'' );
+									fixedChars[ fixedLength++ ] = '\'';
 
 									keyTracker.addSecondQuote = true;
 								}
@@ -831,14 +892,14 @@ namespace IRSDKSharper
 						{
 							if ( ch == '\n' )
 							{
-								stringBuilder.Append( '\'' );
+								fixedChars[ fixedLength++ ] = '\'';
 
 								keyTracker.counter = 0;
 								keyTracker.addSecondQuote = false;
 							}
 							else if ( ch == '\'' )
 							{
-								stringBuilder.Append( '\'' );
+								fixedChars[ fixedLength++ ] = '\'';
 							}
 						}
 						else
@@ -862,10 +923,10 @@ namespace IRSDKSharper
 					}
 				}
 
-				stringBuilder.Append( ch );
+				fixedChars[ fixedLength++ ] = ch;
 			}
 
-			return stringBuilder.ToString();
+			return new string( fixedChars, 0, fixedLength );
 		}
 	}
 }

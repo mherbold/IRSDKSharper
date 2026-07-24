@@ -23,6 +23,8 @@ namespace IRSDKSharper
 
 		private readonly float[][] lastCarIdxLapDistPct = new float[ IRacingSdkConst.MaxNumCars ][];
 
+		private readonly float[] carIdxLapDistPctList = new float[ IRacingSdkConst.MaxNumCars ];
+
 		private readonly EventTrack[] carIdxGForceEventTrack = new EventTrack[ IRacingSdkConst.MaxNumCars ];
 
 		private void ResetCalculatedTracks()
@@ -81,8 +83,6 @@ namespace IRSDKSharper
 
 				lastSessionNum = sessionNum;
 			}
-
-			var carIdxLapDistPctList = new float[ IRacingSdkConst.MaxNumCars ];
 
 			data.GetFloatArray( carIdxLapDistPctDatum, carIdxLapDistPctList, 0, carIdxLapDistPctList.Length );
 

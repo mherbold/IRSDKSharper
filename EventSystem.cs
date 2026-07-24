@@ -117,6 +117,8 @@ namespace IRSDKSharper
 
 		private int subSessionID = -1;
 
+		private IRacingSdkSessionInfo lastRecordedSessionInfo = null;
+
 		private IRacingSdkDatum sessionNumDatum = new();
 		private IRacingSdkDatum sessionTimeDatum = new();
 		private IRacingSdkDatum sessionTickDatum = new();
@@ -171,6 +173,8 @@ namespace IRSDKSharper
 			Tracks.Clear();
 
 			subSessionID = -1;
+
+			lastRecordedSessionInfo = null;
 
 			sessionNumDatum = new IRacingSdkDatum();
 			sessionTimeDatum = new IRacingSdkDatum();
@@ -239,9 +243,16 @@ namespace IRSDKSharper
 					RecordTelemetryDataChanges( data );
 					RecordCalculatedTracks( data );
 
-					foreach ( var propertyInfo in sessionInfo.GetType().GetProperties() )
+					// session info values can only change when a new session info object has been parsed, so
+					// don't walk the whole object graph with reflection on every telemetry frame
+					if ( !ReferenceEquals( sessionInfo, lastRecordedSessionInfo ) )
 					{
-						RecordSessionInfoChanges( propertyInfo.Name, propertyInfo.GetValue( sessionInfo ) );
+						lastRecordedSessionInfo = sessionInfo;
+
+						foreach ( var propertyInfo in sessionInfo.GetType().GetProperties() )
+						{
+							RecordSessionInfoChanges( propertyInfo.Name, propertyInfo.GetValue( sessionInfo ) );
+						}
 					}
 				}
 			}
@@ -255,9 +266,9 @@ namespace IRSDKSharper
 		/// <returns>The numeric identifier written to the event stream.</returns>
 		public short GetTrackNameId( string trackName, IRacingSdkEnum.VarType varType )
 		{
-			if ( trackNameDictionary.ContainsKey( trackName ) )
+			if ( trackNameDictionary.TryGetValue( trackName, out var existingTrackNameId ) )
 			{
-				return trackNameDictionary[ trackName ];
+				return existingTrackNameId;
 			}
 
 			var trackNameId = (short) ( lastUsedTrackNameId + 1 );
@@ -301,7 +312,8 @@ namespace IRSDKSharper
 							case IRacingSdkEnum.VarType.Float: eventTrack = new EventTrack<float>( keyValuePair.Value, index ); break;
 							case IRacingSdkEnum.VarType.Double: eventTrack = new EventTrack<double>( keyValuePair.Value, index ); break;
 							default: throw new Exception( $"Unexpected type ({keyValuePair.Value.VarType})!" );
-						};
+						}
+						;
 
 						Tracks.Add( eventTrack.ToString(), eventTrack );
 					}
@@ -363,7 +375,8 @@ namespace IRSDKSharper
 								case IRacingSdkEnum.VarType.Float: eventTrack = new EventTrack<float>( trackName, varType ); break;
 								case IRacingSdkEnum.VarType.Double: eventTrack = new EventTrack<double>( trackName, varType ); break;
 								default: throw new Exception( $"Unexpected type ({varType})!" );
-							};
+							}
+							;
 
 							Tracks.Add( trackName, eventTrack );
 						}
@@ -451,7 +464,8 @@ namespace IRSDKSharper
 					case TypeCode.Int32: eventTrack = new EventTrack<int>( trackName, valueAsObject ); break;
 					case TypeCode.Single: eventTrack = new EventTrack<float>( trackName, valueAsObject ); break;
 					default: throw new Exception( $"Unexpected type ({valueAsObject?.GetType().Name})!" );
-				};
+				}
+				;
 
 				Tracks.Add( trackName, eventTrack );
 

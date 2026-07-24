@@ -123,7 +123,8 @@ namespace IRSDKSharper
 					case TypeCode.Int32: varType = IRacingSdkEnum.VarType.Int; break;
 					case TypeCode.Single: varType = IRacingSdkEnum.VarType.Float; break;
 					default: throw new Exception( $"Unexpected type ({valueAsObject.GetType().Name})!" );
-				};
+				}
+				;
 			}
 
 			/// <summary>
@@ -251,7 +252,8 @@ namespace IRSDKSharper
 					case IRacingSdkEnum.VarType.Float: defaultValue = 0.0f; break;
 					case IRacingSdkEnum.VarType.Double: defaultValue = 0.0; break;
 					default: throw new Exception( $"Unexpected type ({varType})!" );
-				};
+				}
+				;
 
 				return defaultValue;
 			}
@@ -274,7 +276,7 @@ namespace IRSDKSharper
 
 						var newValueAsT = (T) newValueAsObject;
 
-						if ( !initialized || !value.Equals( newValueAsT ) )
+						if ( !initialized || !EqualityComparer<T>.Default.Equals( value, newValueAsT ) )
 						{
 							eventSystem.RecordFrameHeader();
 
@@ -346,7 +348,7 @@ namespace IRSDKSharper
 
 				var newValueAsT = (T) newValueAsObject;
 
-				if ( !initialized || !value.Equals( newValueAsT ) )
+				if ( !initialized || !EqualityComparer<T>.Default.Equals( value, newValueAsT ) )
 				{
 					eventSystem.RecordFrameHeader();
 
@@ -393,7 +395,8 @@ namespace IRSDKSharper
 					case IRacingSdkEnum.VarType.Float: newValueAsObject = binaryReader.ReadSingle(); break;
 					case IRacingSdkEnum.VarType.Double: newValueAsObject = binaryReader.ReadDouble(); break;
 					default: throw new Exception( $"Unexpected type ({varType})!" );
-				};
+				}
+				;
 
 				Events.Add( new Event<T>( sessionNum, sessionTime, (T) newValueAsObject, datum ) );
 			}

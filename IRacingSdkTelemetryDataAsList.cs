@@ -28,10 +28,11 @@ namespace IRSDKSharper
 		}
 
 		/// <summary>
-		/// Clears the cached index lookup for the next telemetry access.
+		/// Clears the cached element count and index lookup for the next telemetry access.
 		/// </summary>
 		public void Reset()
 		{
+			count = -1;
 			lastIndex = -1;
 		}
 
