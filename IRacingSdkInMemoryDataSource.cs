@@ -214,7 +214,8 @@ namespace IRSDKSharper
 		{
 			ThrowIfNotInitialized();
 
-			var bytes = encoding.GetBytes( sessionInfoYaml );
+			// UTF-8, the same as iRacing writes - Windows-1252 would turn names in other scripts into question marks
+			var bytes = Encoding.UTF8.GetBytes( sessionInfoYaml );
 
 			if ( bytes.Length > maxSessionInfoLength )
 			{

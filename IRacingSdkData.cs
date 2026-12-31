@@ -794,15 +794,128 @@ namespace IRSDKSharper
 			return ( ( length + BlockSize - 1 ) / BlockSize ) * BlockSize;
 		}
 
+		/// <summary>
+		/// Decodes the session info bytes. Current iRacing builds write UTF-8 (WeekendInfo.Encoding says UTF8), older
+		/// builds (and recordings of them) wrote Windows-1252. The choice is made for each extended character instead of for the
+		/// whole document: a valid UTF-8 sequence is decoded as UTF-8, and any other byte as Windows-1252. That way one
+		/// stray byte (a truncated name, or leftovers behind the end of the document) cannot garble every other name.
+		/// </summary>
+		private int DecodeSessionInfo( byte[] bytes, int byteCount, char[] chars )
+		{
+			var charCount = 0;
+			var byteIndex = 0;
+
+			while ( byteIndex < byteCount )
+			{
+				var currentByte = bytes[ byteIndex ];
+
+				if ( currentByte < 0x80 )
+				{
+					chars[ charCount++ ] = (char) currentByte;
+
+					byteIndex++;
+				}
+				else
+				{
+					var sequenceLength = GetUtf8SequenceLength( bytes, byteIndex, byteCount );
+
+					if ( sequenceLength > 0 )
+					{
+						charCount += Encoding.UTF8.GetChars( bytes, byteIndex, sequenceLength, chars, charCount );
+
+						byteIndex += sequenceLength;
+					}
+					else
+					{
+						charCount += encoding.GetChars( bytes, byteIndex, 1, chars, charCount );
+
+						byteIndex++;
+					}
+				}
+			}
+
+			return charCount;
+		}
+
+		/// <summary>
+		/// Returns the length of the multi-byte UTF-8 sequence starting at the given index, or 0 if the bytes there are not
+		/// valid UTF-8 (which includes overlong forms, surrogates, and code points above U+10FFFF).
+		/// </summary>
+		private static int GetUtf8SequenceLength( byte[] bytes, int index, int byteCount )
+		{
+			var leadByte = bytes[ index ];
+
+			int sequenceLength;
+
+			// the range allowed for the second byte is what rules out overlong forms, surrogates, and too large code points
+			var secondByteMin = 0x80;
+			var secondByteMax = 0xBF;
+
+			if ( ( leadByte >= 0xC2 ) && ( leadByte <= 0xDF ) )
+			{
+				sequenceLength = 2;
+			}
+			else if ( ( leadByte >= 0xE0 ) && ( leadByte <= 0xEF ) )
+			{
+				sequenceLength = 3;
+
+				if ( leadByte == 0xE0 )
+				{
+					secondByteMin = 0xA0;
+				}
+				else if ( leadByte == 0xED )
+				{
+					secondByteMax = 0x9F;
+				}
+			}
+			else if ( ( leadByte >= 0xF0 ) && ( leadByte <= 0xF4 ) )
+			{
+				sequenceLength = 4;
+
+				if ( leadByte == 0xF0 )
+				{
+					secondByteMin = 0x90;
+				}
+				else if ( leadByte == 0xF4 )
+				{
+					secondByteMax = 0x8F;
+				}
+			}
+			else
+			{
+				return 0;
+			}
+
+			if ( ( index + sequenceLength ) > byteCount )
+			{
+				return 0;
+			}
+
+			if ( ( bytes[ index + 1 ] < secondByteMin ) || ( bytes[ index + 1 ] > secondByteMax ) )
+			{
+				return 0;
+			}
+
+			for ( var offset = 2; offset < sequenceLength; offset++ )
+			{
+				if ( ( bytes[ index + offset ] & 0xC0 ) != 0x80 )
+				{
+					return 0;
+				}
+			}
+
+			return sequenceLength;
+		}
+
 		private string FixInvalidYaml( byte[] yaml, int yamlLength )
 		{
-			// iRacing declares the session info encoding as ISO-8859-1 (WeekendInfo.Encoding) - decoding it as UTF-8 would turn extended characters into U+FFFD
+			// neither encoding ever decodes to more characters than there are bytes
 			if ( sessionInfoChars.Length < yamlLength )
 			{
 				sessionInfoChars = new char[ RoundUpCapacity( yamlLength ) ];
 			}
 
-			var charCount = encoding.GetChars( yaml, 0, yamlLength, sessionInfoChars, 0 );
+			var charCount = DecodeSessionInfo( yaml, yamlLength, sessionInfoChars );
 
 			var keyTrackers = yamlKeyTrackers;
 
